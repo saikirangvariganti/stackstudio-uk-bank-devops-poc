@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: bank-data-api
+  namespace: banking
+  labels:
+    app: bank-data-api
+spec:
+  type: ClusterIP
+  selector:
+    app: bank-data-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: banking
+  labels:
+    name: banking
+    compliance: pci-dss
+    environment: production

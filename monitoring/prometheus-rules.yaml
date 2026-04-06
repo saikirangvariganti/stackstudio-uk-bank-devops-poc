@@ -1,0 +1,131 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: stackstudio-bank-platform-alerts
+  namespace: monitoring
+  labels:
+    app: prometheus
+    release: prometheus-stack
+spec:
+  groups:
+    - name: banking.platform.sla
+      interval: 30s
+      rules:
+        - alert: BankingAPIHighErrorRate
+          expr: sum(rate(http_requests_total{namespace="banking",status=~"5.."}[5m])) by (service) / sum(rate(http_requests_total{namespace="banking"}[5m])) by (service) > 0.01
+          for: 2m
+          labels:
+            severity: critical
+            team: banking-platform
+          annotations:
+            summary: "Banking API {{ $labels.service }} error rate exceeded 1%"
+            description: "Error rate {{ $value | humanizePercentage }} — banking SLA breach imminent."
+
+        - alert: BankingAPISLABreach
+          expr: histogram_quantile(0.99, rate(http_request_duration_seconds_bucket{namespace="banking"}[5m])) > 2
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Banking API P99 latency exceeded 2s SLA"
+
+        - alert: BankingAPIDown
+          expr: up{namespace="banking",job="bank-data-api"} == 0
+          for: 1m
+          labels:
+            severity: page
+          annotations:
+            summary: "Banking API is DOWN — immediate response required"
+
+    - name: banking.airflow.pipeline
+      rules:
+        - alert: AirflowSchedulerHeartbeatMissing
+          expr: airflow_scheduler_heartbeat < 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Airflow scheduler heartbeat missing for 2 minutes"
+            description: "MWAA Airflow scheduler may be down — data pipelines at risk."
+
+        - alert: AirflowDAGRunFailed
+          expr: increase(airflow_dag_run_failed_total[15m]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Airflow DAG {{ $labels.dag_id }} failed"
+            description: "{{ $value }} DAG run failures in the last 15 minutes."
+
+        - alert: AirflowTaskSLAMissed
+          expr: airflow_sla_callback_notification_skipped > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Airflow task SLA missed for DAG {{ $labels.dag_id }}"
+
+        - alert: AirflowQueuedTasksHigh
+          expr: airflow_pool_queued_tasks > 50
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Airflow task queue is building up — {{ $value }} tasks queued"
+
+    - name: banking.aws.infrastructure
+      rules:
+        - alert: LambdaErrorRateHigh
+          expr: sum(rate(aws_lambda_errors_total[5m])) by (function_name) / sum(rate(aws_lambda_invocations_total[5m])) by (function_name) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Lambda {{ $labels.function_name }} error rate > 5%"
+
+        - alert: RDSCPUCritical
+          expr: aws_rds_cpu_utilization_average > 90
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Banking RDS CPU at {{ $value }}% — performance degradation likely"
+
+        - alert: RDSFreeStorageLow
+          expr: aws_rds_free_storage_space_average < 10737418240
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Banking RDS free storage below 10GB"
+
+        - alert: S3BucketReplicationFailed
+          expr: aws_s3_replication_failed_bytes_total > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "S3 data lake replication failures detected — data consistency at risk"
+
+    - name: banking.kubernetes
+      rules:
+        - alert: BankingPodNotRunning
+          expr: kube_pod_status_phase{namespace="banking",phase!~"Running|Succeeded"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Banking pod {{ $labels.pod }} in {{ $labels.phase }} state"
+
+        - alert: BankingNodeNotReady
+          expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Kubernetes node {{ $labels.node }} is NotReady"
+
+        - alert: BankingPVCDiskUsageHigh
+          expr: (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) * 100 > 80
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "PVC {{ $labels.persistentvolumeclaim }} disk usage at {{ $value }}%"

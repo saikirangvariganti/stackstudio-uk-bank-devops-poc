@@ -1,0 +1,163 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  MWAA Apache Airflow Environment for UK Banking Data Platform.
+  Provisions MWAA environment with VPC networking, S3 DAG bucket,
+  IAM roles, and CloudWatch logging.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    AllowedValues: [dev, staging, production]
+    Default: dev
+  MWAAEnvironmentClass:
+    Type: String
+    Default: mw1.medium
+    AllowedValues: [mw1.small, mw1.medium, mw1.large]
+  MaxWorkers:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 25
+  MinWorkers:
+    Type: Number
+    Default: 1
+    MinValue: 1
+  DagBucketName:
+    Type: String
+    Description: S3 bucket name for DAG files
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet::Id
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet::Id
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+Resources:
+  # ─── IAM Role for MWAA ───────────────────────────────────
+  MWAAExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvironmentName}-mwaa-execution-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - airflow.amazonaws.com
+                - airflow-env.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchFullAccess
+      Policies:
+        - PolicyName: MWAAExecutionPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject*
+                  - s3:GetBucket*
+                  - s3:List*
+                Resource:
+                  - !Sub "arn:aws:s3:::${DagBucketName}"
+                  - !Sub "arn:aws:s3:::${DagBucketName}/*"
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:airflow-${EnvironmentName}*"
+
+  # ─── Security Group for MWAA ─────────────────────────────
+  MWAASecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Security group for MWAA ${EnvironmentName}"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.0.0/8
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+
+  # ─── MWAA Environment ────────────────────────────────────
+  MWAAEnvironment:
+    Type: AWS::MWAA::Environment
+    Properties:
+      Name: !Sub "${EnvironmentName}-bank-airflow"
+      EnvironmentClass: !Ref MWAAEnvironmentClass
+      ExecutionRoleArn: !GetAtt MWAAExecutionRole.Arn
+      SourceBucketArn: !Sub "arn:aws:s3:::${DagBucketName}"
+      DagS3Path: dags/
+      RequirementsS3Path: requirements.txt
+      MaxWorkers: !Ref MaxWorkers
+      MinWorkers: !Ref MinWorkers
+      WebserverAccessMode: PRIVATE_ONLY
+      NetworkConfiguration:
+        SubnetIds:
+          - !Ref PrivateSubnet1
+          - !Ref PrivateSubnet2
+        SecurityGroupIds:
+          - !Ref MWAASecurityGroup
+      LoggingConfiguration:
+        DagProcessingLogs:
+          Enabled: true
+          LogLevel: INFO
+        SchedulerLogs:
+          Enabled: true
+          LogLevel: INFO
+        TaskLogs:
+          Enabled: true
+          LogLevel: INFO
+        WebserverLogs:
+          Enabled: true
+          LogLevel: WARNING
+        WorkerLogs:
+          Enabled: true
+          LogLevel: INFO
+      AirflowConfigurationOptions:
+        core.default_timezone: "Europe/London"
+        core.max_active_runs_per_dag: "3"
+        scheduler.catchup_by_default: "False"
+      Tags:
+        Environment: !Ref EnvironmentName
+        Project: stackstudio-bank-devops
+        ManagedBy: CloudFormation
+
+  # ─── CloudWatch Alarm — MWAA Scheduler ───────────────────
+  MWAASchedulerHeartbeat:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${EnvironmentName}-mwaa-scheduler-heartbeat"
+      AlarmDescription: Alert if MWAA scheduler heartbeat stops
+      MetricName: SchedulerHeartbeat
+      Namespace: AmazonMWAA
+      Dimensions:
+        - Name: Function
+          Value: Scheduler
+        - Name: Environment
+          Value: !Sub "${EnvironmentName}-bank-airflow"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+
+Outputs:
+  MWAAEnvironmentArn:
+    Value: !GetAtt MWAAEnvironment.Arn
+    Export:
+      Name: !Sub "${EnvironmentName}-MWAAEnvironmentArn"
+  MWAAWebserverUrl:
+    Value: !GetAtt MWAAEnvironment.WebserverUrl
+    Export:
+      Name: !Sub "${EnvironmentName}-MWAAWebserverUrl"
+  MWAAExecutionRoleArn:
+    Value: !GetAtt MWAAExecutionRole.Arn
+    Export:
+      Name: !Sub "${EnvironmentName}-MWAAExecutionRoleArn"
